@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Dunyo xaritasi</title>
+<!-- ObHavoBot uchun Telegram Mini App: xaritada istalgan joyni bosing, u yerdagi vaqt va ob-havo chiqadi.
+     API kalit kerak emas: Open-Meteo (ob-havo), Nominatim (joy nomi), CARTO + OpenStreetMap (xarita). -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: #0b1020; --panel: rgba(15, 21, 40, .86); --text: #eef2ff; --muted: #9aa6c7;
+    --line: rgba(255, 255, 255, .09); --tile: rgba(255, 255, 255, .06); --accent: #5b8cff;
+    --shadow: 0 10px 30px rgba(0, 0, 0, .35);
+  }
+  body.light {
+    --bg: #eef2f8; --panel: rgba(255, 255, 255, .9); --text: #121a2e; --muted: #5f6b85;
+    --line: rgba(16, 24, 40, .08); --tile: rgba(16, 24, 40, .04); --shadow: 0 10px 30px rgba(20, 30, 60, .18);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; overflow: hidden; }
+  #map { position: fixed; inset: 0; background: var(--bg); }
+  .leaflet-container { background: var(--bg); font: inherit; }
+  .tungi { filter: invert(1) hue-rotate(200deg) brightness(.82) contrast(.92) saturate(.6); }
+  .leaflet-control-attribution { background: transparent !important; color: var(--muted) !important; font-size: 9px; }
+  .leaflet-control-attribution a { color: var(--muted) !important; }
+
+  /* Yuqori panel */
+  .top { position: fixed; z-index: 500; top: calc(10px + env(safe-area-inset-top)); left: 12px; right: 12px;
+    display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 18px;
+    background: var(--panel); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--line); box-shadow: var(--shadow); }
+  .top .t1 { font-weight: 700; font-size: 15px; }
+  .top .t2 { color: var(--muted); font-size: 12px; }
+  .top .home { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
+  .top .home b { font-size: 17px; letter-spacing: .3px; }
+
+  /* Shahar belgilari */
+  .pin { position: relative; width: 12px; height: 12px; cursor: pointer; }
+  .pin .dot { position: absolute; inset: 0; border-radius: 50%; background: #fff; border: 2px solid var(--accent);
+    box-shadow: 0 0 0 5px rgba(91, 140, 255, .22); }
+  .pin .lbl { position: absolute; white-space: nowrap; display: flex; align-items: center; gap: 5px;
+    padding: 4px 9px 4px 7px; border-radius: 999px; font-weight: 650; font-size: 12px;
+    font-variant-numeric: tabular-nums; box-shadow: 0 6px 16px rgba(0, 0, 0, .35); transition: transform .15s; }
+  .pin:hover .lbl { filter: brightness(1.08); }
+  .lbl.day { background: linear-gradient(135deg, #ffe08a, #ffb24d); color: #3d2600; }
+  .lbl.night { background: linear-gradient(135deg, #2c3a6b, #151c38); color: #e9eeff; border: 1px solid rgba(255,255,255,.14); }
+  .lbl .deg { opacity: .8; font-weight: 600; }
+  .dir-r .lbl { left: 17px; top: 50%; transform: translateY(-50%); }
+  .dir-l .lbl { right: 17px; top: 50%; transform: translateY(-50%); }
+  .dir-t .lbl { bottom: 17px; left: 50%; transform: translateX(-50%); }
+  .dir-b .lbl { top: 17px; left: 50%; transform: translateX(-50%); }
+
+  /* Bosilgan nuqta */
+  .tap { position: relative; width: 16px; height: 16px; }
+  .tap::before, .tap::after { content: ""; position: absolute; inset: 0; border-radius: 50%; }
+  .tap::before { background: #ff5d73; border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+  .tap::after { border: 2px solid #ff5d73; animation: ping 1.6s ease-out infinite; }
+  @keyframes ping { from { transform: scale(1); opacity: .9; } to { transform: scale(3.2); opacity: 0; } }
+
+  /* Pastdagi shaharlar qatori */
+  .chips { position: fixed; z-index: 500; left: 0; right: 0; bottom: calc(20px + env(safe-area-inset-bottom));
+    display: flex; gap: 8px; overflow-x: auto; padding: 4px 12px; scrollbar-width: none; transition: opacity .2s, transform .2s; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 14px;
+    background: var(--panel); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--line); box-shadow: var(--shadow); cursor: pointer; font-variant-numeric: tabular-nums; }
+  .chip span { color: var(--muted); }
+  body.open .chips { opacity: 0; transform: translateY(20px); pointer-events: none; }
+
+  .hint { position: fixed; z-index: 600; left: 50%; top: calc(78px + env(safe-area-inset-top)); transform: translateX(-50%);
+    padding: 8px 14px; border-radius: 999px; background: rgba(91, 140, 255, .95); color: #fff; font-weight: 600;
+    font-size: 13px; box-shadow: var(--shadow); white-space: nowrap; transition: opacity .5s; }
+  .hint.hide { opacity: 0; pointer-events: none; }
+
+  /* Pastdan chiqadigan karta */
+  .sheet { position: fixed; z-index: 700; left: 0; right: 0; bottom: 0; margin: 0 auto; max-width: 520px;
+    max-height: 78%; overflow-y: auto; border-radius: 24px 24px 0 0; background: var(--panel);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border: 1px solid var(--line);
+    box-shadow: 0 -12px 40px rgba(0, 0, 0, .35); transform: translateY(110%);
+    transition: transform .32s cubic-bezier(.2, .9, .25, 1); padding-bottom: env(safe-area-inset-bottom); }
+  body.open .sheet { transform: translateY(0); }
+  .hero { position: relative; padding: 14px 18px 18px; border-radius: 24px 24px 0 0; color: #fff; overflow: hidden;
+    background: linear-gradient(160deg, #3b4fb8, #12183d); transition: background .4s; }
+  .hero.day { background: linear-gradient(160deg, #57b6ff 0%, #2d6cf0 70%, #2a5bd6 100%); }
+  .hero.night { background: linear-gradient(160deg, #2a2f78 0%, #121640 70%, #0b0e2a 100%); }
+  .hero.night::before { content: ""; position: absolute; inset: 0; opacity: .55; pointer-events: none;
+    background-image: radial-gradient(1px 1px at 20% 30%, #fff, transparent), radial-gradient(1px 1px at 70% 20%, #fff, transparent),
+      radial-gradient(1.5px 1.5px at 85% 60%, #fff, transparent), radial-gradient(1px 1px at 40% 75%, #fff, transparent),
+      radial-gradient(1px 1px at 60% 45%, #fff, transparent), radial-gradient(1.5px 1.5px at 10% 80%, #fff, transparent); }
+  .grip { width: 40px; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, .45); margin: 0 auto 10px; }
+  .close { position: absolute; top: 12px; right: 12px; width: 32px; height: 32px; border: 0; border-radius: 50%;
+    background: rgba(255, 255, 255, .18); color: #fff; font-size: 18px; cursor: pointer; }
+  .place { position: relative; font-size: 21px; font-weight: 750; padding-right: 40px; }
+  .sub { position: relative; font-size: 13px; opacity: .8; margin-top: 2px; }
+  .clockrow { position: relative; display: flex; align-items: flex-end; gap: 12px; margin-top: 12px; }
+  .clock { font-size: 54px; font-weight: 300; letter-spacing: -1px; line-height: 1; font-variant-numeric: tabular-nums; }
+  .clock .sec { font-size: 24px; opacity: .7; margin-left: 2px; }
+  .badge { margin-bottom: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(255, 255, 255, .18); font-weight: 600; font-size: 12px; }
+  .date { position: relative; margin-top: 6px; font-size: 14px; opacity: .9; }
+  .wx { position: relative; display: flex; align-items: center; gap: 12px; margin-top: 14px; padding: 10px 12px;
+    border-radius: 16px; background: rgba(255, 255, 255, .13); }
+  .wx .ico { font-size: 40px; line-height: 1; }
+  .wx .tmp { font-size: 30px; font-weight: 700; }
+  .wx .desc { font-size: 13px; opacity: .9; }
+  .body { padding: 14px 16px 18px; }
+  .sun { margin: 2px 2px 14px; }
+  .sun .bar { position: relative; height: 8px; border-radius: 4px; background: var(--tile); margin: 18px 0 6px; }
+  .sun .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: linear-gradient(90deg, #ffb24d, #ffe08a); }
+  .sun .fill.night { background: linear-gradient(90deg, #5b6bd6, #9aa8ff); }
+  .sun .knob { position: absolute; top: 50%; transform: translate(-50%, -50%); font-size: 20px; }
+  .sun .ends { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+  .sun .cap { text-align: center; font-weight: 600; font-size: 13px; margin-top: 4px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tile { padding: 10px 12px; border-radius: 14px; background: var(--tile); border: 1px solid var(--line); }
+  .tile .k { color: var(--muted); font-size: 12px; }
+  .tile .v { font-weight: 700; font-size: 16px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .note { color: var(--muted); font-size: 12px; text-align: center; margin-top: 12px; }
+  .sk { display: inline-block; height: 1em; width: 6em; border-radius: 6px; vertical-align: middle;
+    background: linear-gradient(90deg, rgba(255,255,255,.12), rgba(255,255,255,.28), rgba(255,255,255,.12));
+    background-size: 200% 100%; animation: sh 1.2s linear infinite; }
+  body.light .body .sk { background: linear-gradient(90deg, rgba(0,0,0,.06), rgba(0,0,0,.12), rgba(0,0,0,.06)); background-size: 200% 100%; }
+  @keyframes sh { to { background-position: -200% 0; } }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="top">
+  <div><div class="t1">🌍 Dunyo xaritasi</div><div class="t2">Istalgan joyni bosing</div></div>
+  <div class="home"><div class="t2">🇺🇿 Toshkent</div><b id="homeTime">--:--</b></div>
+</div>
+<div class="hint" id="hint">👆 Xaritani bosing: vaqt va ob-havo chiqadi</div>
+<div class="chips" id="chips"></div>
+
+<div class="sheet" id="sheet">
+  <div class="hero" id="hero">
+    <div class="grip"></div>
+    <button class="close" id="closeBtn" aria-label="Yopish">✕</button>
+    <div class="place" id="sPlace"></div>
+    <div class="sub" id="sSub"></div>
+    <div class="clockrow"><div class="clock" id="sClock"></div><div class="badge" id="sBadge"></div></div>
+    <div class="date" id="sDate"></div>
+    <div class="wx" id="sWx"></div>
+  </div>
+  <div class="body">
+    <div class="sun" id="sSun"></div>
+    <div class="grid" id="sGrid"></div>
+    <div class="note">Ma'lumot: Open-Meteo, OpenStreetMap</div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+"use strict";
+// ---------- Ma'lumotlar ----------
+const SHAHARLAR = [   // nom, bayroq, vaqt zonasi, koordinata, yozuv qaysi tomonda (r o'ng, l chap, t tepa, b past)
+  { nom: "Toshkent", davlat: "O'zbekiston", bayroq: "🇺🇿", tz: "Asia/Tashkent", lat: 41.2995, lon: 69.2401, dir: "b" },
+  { nom: "Moskva", davlat: "Rossiya", bayroq: "🇷🇺", tz: "Europe/Moscow", lat: 55.7558, lon: 37.6173, dir: "r" },
+  { nom: "Istanbul", davlat: "Turkiya", bayroq: "🇹🇷", tz: "Europe/Istanbul", lat: 41.0082, lon: 28.9784, dir: "b" },
+  { nom: "London", davlat: "Buyuk Britaniya", bayroq: "🇬🇧", tz: "Europe/London", lat: 51.5072, lon: -0.1276, dir: "t" },
+  { nom: "Nyu-York", davlat: "AQSH", bayroq: "🇺🇸", tz: "America/New_York", lat: 40.7128, lon: -74.006, dir: "l" },
+  { nom: "Dubay", davlat: "BAA", bayroq: "🇦🇪", tz: "Asia/Dubai", lat: 25.2048, lon: 55.2708, dir: "b" },
+  { nom: "Seul", davlat: "Janubiy Koreya", bayroq: "🇰🇷", tz: "Asia/Seoul", lat: 37.5665, lon: 126.978, dir: "t" },
+  { nom: "Pekin", davlat: "Xitoy", bayroq: "🇨🇳", tz: "Asia/Shanghai", lat: 39.9042, lon: 116.4074, dir: "l" },
+  { nom: "Tokio", davlat: "Yaponiya", bayroq: "🇯🇵", tz: "Asia/Tokyo", lat: 35.6762, lon: 139.6503, dir: "b" },
+];
+const HAFTA = { Mon: "dushanba", Tue: "seshanba", Wed: "chorshanba", Thu: "payshanba", Fri: "juma", Sat: "shanba", Sun: "yakshanba" };
+const OYLAR = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr"];
+const KODLAR = {
+  0: ["Ochiq osmon", "☀️"], 1: ["Asosan ochiq", "🌤"], 2: ["Qisman bulutli", "⛅"], 3: ["Bulutli", "☁️"],
+  45: ["Tuman", "🌫"], 48: ["Qirovli tuman", "🌫"], 51: ["Mayda yomg'ir", "🌦"], 53: ["Mayda yomg'ir", "🌦"],
+  55: ["Kuchli mayda yomg'ir", "🌦"], 56: ["Muzli yomg'ir", "🌧"], 57: ["Muzli yomg'ir", "🌧"],
+  61: ["Yengil yomg'ir", "🌧"], 63: ["Yomg'ir", "🌧"], 65: ["Kuchli yomg'ir", "🌧"], 66: ["Muzli yomg'ir", "🌧"],
+  67: ["Muzli yomg'ir", "🌧"], 71: ["Yengil qor", "🌨"], 73: ["Qor", "❄️"], 75: ["Kuchli qor", "❄️"],
+  77: ["Qor donalari", "🌨"], 80: ["Jala", "🌧"], 81: ["Jala", "🌧"], 82: ["Kuchli jala", "⛈"],
+  85: ["Qor yog'ishi", "🌨"], 86: ["Kuchli qor yog'ishi", "❄️"], 95: ["Momaqaldiroq", "⛈"],
+  96: ["Do'lli momaqaldiroq", "⛈"], 99: ["Do'lli momaqaldiroq", "⛈"],
+};
+const KIRILL = { "а":"a","б":"b","в":"v","г":"g","д":"d","е":"e","ё":"yo","ж":"j","з":"z","и":"i","й":"y","к":"k",
+  "л":"l","м":"m","н":"n","о":"o","п":"p","р":"r","с":"s","т":"t","у":"u","ф":"f","х":"x","ц":"ts","ч":"ch",
+  "ш":"sh","щ":"sh","ъ":"'","ы":"i","ь":"","э":"e","ю":"yu","я":"ya","ў":"o'","қ":"q","ғ":"g'","ҳ":"h" };
+const TOSHKENT_OFFSET = 5 * 3600;
+
+// ---------- Yordamchi funksiyalar ----------
+const $ = id => document.getElementById(id);
+const pad = n => String(n).padStart(2, "0");
+function lotinga(s) {
+  return [...(s || "")].map(h => {
+    const y = KIRILL[h.toLowerCase()];
+    if (y === undefined) return h;
+    return h !== h.toLowerCase() ? y.charAt(0).toUpperCase() + y.slice(1) : y;
+  }).join("");
+}
+function tozala(s) {   // "Chirchiq shahri" -> "Chirchiq"
+  return lotinga(s).replace(/[ʻʼ‘’`]/g, "'").replace(" Viloyati", " viloyati").replace(" Tumani", " tumani")
+    .replace(/ shahri$/, "").trim();
+}
+function kod(k, kunduz) {
+  const [matn, emoji] = KODLAR[k] || ["Noma'lum", "🌡"];
+  return [matn, !kunduz && (k === 0 || k === 1) ? "🌙" : emoji];
+}
+// Joydagi hozirgi vaqt: avval vaqt zonasi nomi bilan, bo'lmasa UTC farqi bilan
+function joyVaqti(tz, offset) {
+  if (tz) {
+    try {
+      const f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric",
+        day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      const o = {};
+      for (const p of f.formatToParts(new Date())) o[p.type] = p.value;
+      return { h: +o.hour % 24, m: +o.minute, s: +o.second, d: +o.day, mo: +o.month, wd: o.weekday };
+    } catch (e) { /* noto'g'ri zona: pastdagi usul */ }
+  }
+  const t = new Date(Date.now() + (offset || 0) * 1000);
+  const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][t.getUTCDay()];
+  return { h: t.getUTCHours(), m: t.getUTCMinutes(), s: t.getUTCSeconds(), d: t.getUTCDate(), mo: t.getUTCMonth() + 1, wd };
+}
+const hm = v => `${pad(v.h)}:${pad(v.m)}`;
+const daqiqa = v => v.h * 60 + v.m;
+function davomiylik(min) {
+  min = Math.round(min);
+  const s = Math.floor(min / 60), d = min % 60;
+  return s ? `${s} soat ${d} daqiqa` : `${d} daqiqa`;
+}
+function farqMatni(offset) {
+  const f = (offset - TOSHKENT_OFFSET) / 3600;
+  if (f === 0) return "Toshkent vaqti bilan bir xil";
+  const son = Number.isInteger(f) ? Math.abs(f) : Math.abs(f).toFixed(1).replace(".0", "");
+  return `Toshkentdan ${son} soat ${f > 0 ? "oldinda" : "orqada"}`;
+}
+async function getJSON(url, signal) {
+  const timer = new AbortController();
+  const t = setTimeout(() => timer.abort(), 9000);
+  signal && signal.addEventListener("abort", () => timer.abort());
+  try {
+    const r = await fetch(url, { signal: timer.signal });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+const KESH = new Map();   // 10 daqiqalik kesh
+async function keshli(kalit, fn) {
+  const k = KESH.get(kalit);
+  if (k && Date.now() - k.vaqt < 600000) return k.qiymat;
+  const qiymat = await fn();
+  KESH.set(kalit, { vaqt: Date.now(), qiymat });
+  return qiymat;
+}
+
+// ---------- API ----------
+function obHavo(lat, lon, signal) {
+  const url = "https://api.open-meteo.com/v1/forecast?latitude=" + lat.toFixed(3) + "&longitude=" + lon.toFixed(3) +
+    "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day" +
+    "&daily=sunrise,sunset&timezone=auto&forecast_days=2";
+  return keshli("w" + lat.toFixed(2) + "," + lon.toFixed(2), () => getJSON(url, signal));
+}
+async function joyNomi(lat, lon, signal) {
+  const url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=8&accept-language=uz&lat=" +
+    lat.toFixed(4) + "&lon=" + lon.toFixed(4);
+  return keshli("n" + lat.toFixed(2) + "," + lon.toFixed(2), async () => {
+    const d = await getJSON(url, signal);
+    const a = d.address || {};
+    if (d.error || !Object.keys(a).length) return null;
+    const nomlar = [a.city, a.town, a.village, a.hamlet, a.municipality, a.county, a.state_district, a.state]
+      .map(x => tozala(x || "")).filter(x => x && !/mahalla/i.test(x));
+    const joy = nomlar[0] || "";
+    const tuman = tozala(a.district || a.city_district || "");
+    const viloyat = tozala(a.state || "");
+    const davlat = tozala(a.country || "");
+    const sub = [tuman && !joy.includes(tuman) ? tuman : (viloyat && viloyat !== joy ? viloyat : ""), davlat]
+      .filter(Boolean).join(", ");
+    return joy ? { nom: joy, sub } : (davlat ? { nom: davlat, sub: "" } : null);
+  });
+}
+
+// ---------- Telegram ----------
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) {
+  try { tg.ready(); tg.expand(); } catch (e) {}
+}
+const yorug = tg && tg.colorScheme === "light";
+if (yorug) document.body.classList.add("light");
+try { tg && tg.setHeaderColor && tg.setHeaderColor(yorug ? "#eef2f8" : "#0b1020"); } catch (e) {}
+const titra = t => { try { tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred(t || "light"); } catch (e) {} };
+
+// ---------- Xarita ----------
+const map = L.map("map", { zoomControl: false, worldCopyJump: true, minZoom: 2, maxZoom: 12,
+  maxBounds: [[-85, -400], [85, 400]], maxBoundsViscosity: 1 });
+// Xarita foni: OpenStreetMap (kalit kerak emas). Tungi rejimda CSS filtr bilan qorong'i qilinadi
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, className: yorug ? "" : "tungi",
+  attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+}).addTo(map);
+map.attributionControl.setPrefix(false);
+// Telefonda markazda O'zbekiston, kattaroq ekranda butun dunyo ko'rinadi
+map.setView([38, 60], window.innerWidth < 700 ? 2 : 3);
+
+let havolar = {};   // shahar nomi -> current ob-havo
+function pinHTML(c) {
+  const v = joyVaqti(c.tz);
+  const h = havolar[c.nom];
+  const kunduz = h ? h.is_day === 1 : (v.h >= 6 && v.h < 18);
+  const harorat = h ? `<span class="deg">${Math.round(h.temperature_2m)}°</span>` : "";
+  return `<div class="pin dir-${c.dir}"><div class="dot"></div>` +
+    `<div class="lbl ${kunduz ? "day" : "night"}">${c.bayroq} ${hm(v)} ${harorat}</div></div>`;
+}
+const markerlar = SHAHARLAR.map(c => {
+  const m = L.marker([c.lat, c.lon], { icon: L.divIcon({ className: "", html: pinHTML(c), iconSize: [12, 12], iconAnchor: [6, 6] }),
+    title: c.nom, riseOnHover: true }).addTo(map);
+  m.on("click", () => shaharniOch(c));
+  return m;
+});
+function pinlarniYangila() {
+  SHAHARLAR.forEach((c, i) => {
+    const el = markerlar[i].getElement();
+    if (el) el.innerHTML = pinHTML(c);
+  });
+  $("homeTime").textContent = hm(joyVaqti("Asia/Tashkent"));
+  $("chips").innerHTML = SHAHARLAR.map((c, i) => {
+    const h = havolar[c.nom];
+    return `<div class="chip" data-i="${i}">${c.bayroq} ${c.nom} <b>${hm(joyVaqti(c.tz))}</b>` +
+      (h ? `<span>${Math.round(h.temperature_2m)}°</span>` : "") + "</div>";
+  }).join("");
+}
+$("chips").addEventListener("click", e => {
+  const chip = e.target.closest(".chip");
+  if (chip) shaharniOch(SHAHARLAR[+chip.dataset.i]);
+});
+async function shaharlarHavosi() {
+  try {
+    const url = "https://api.open-meteo.com/v1/forecast?latitude=" + SHAHARLAR.map(c => c.lat).join(",") +
+      "&longitude=" + SHAHARLAR.map(c => c.lon).join(",") + "&current=temperature_2m,weather_code,is_day";
+    const d = await getJSON(url);
+    (Array.isArray(d) ? d : [d]).forEach((joy, i) => { havolar[SHAHARLAR[i].nom] = joy.current; });
+  } catch (e) { /* ob-havo bo'lmasa ham vaqt ko'rinadi */ }
+  pinlarniYangila();
+}
+pinlarniYangila();
+shaharlarHavosi();
+setInterval(shaharlarHavosi, 10 * 60 * 1000);
+
+// ---------- Karta (pastdan chiqadigan oyna) ----------
+let joriy = null;      // ochiq joy: {tz, offset, rise, set, ...}
+let sorov = null;      // eski so'rovni bekor qilish uchun
+let nuqta = null;      // bosilgan joydagi belgi
+
+function kartaniOch(sarlavha, sub, lat, lon) {
+  document.body.classList.add("open");
+  $("hint").classList.add("hide");
+  $("sPlace").textContent = sarlavha || "";
+  if (!sarlavha) $("sPlace").innerHTML = '<span class="sk" style="width:9em"></span>';
+  $("sSub").textContent = sub || `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+  $("sClock").innerHTML = '<span class="sk" style="width:3.2em"></span>';
+  $("sBadge").textContent = "";
+  $("sDate").innerHTML = '<span class="sk" style="width:10em"></span>';
+  $("sWx").innerHTML = '<span class="sk" style="width:14em;height:2.2em"></span>';
+  $("sSun").innerHTML = "";
+  $("sGrid").innerHTML = "";
+  $("hero").className = "hero";
+  try { tg && tg.BackButton.show(); } catch (e) {}
+  requestAnimationFrame(() => setTimeout(() => markazla(lat, lon), 330));
+}
+function markazla(lat, lon) {
+  // Nuqta karta ustida emas, xaritaning ko'rinib turgan qismi o'rtasida tursin
+  const p = map.latLngToContainerPoint([lat, lon]);
+  const s = map.getSize();
+  const target = L.point(s.x / 2, Math.max(110, (s.y - $("sheet").offsetHeight) / 2 + 40));
+  map.panBy(p.subtract(target), { animate: true });
+}
+function yop() {
+  document.body.classList.remove("open");
+  joriy = null;
+  if (sorov) sorov.abort();
+  if (nuqta) { map.removeLayer(nuqta); nuqta = null; }
+  try { tg && tg.BackButton.hide(); } catch (e) {}
+}
+$("closeBtn").addEventListener("click", yop);
+tg && tg.BackButton && tg.BackButton.onClick(yop);
+// Kartani pastga surib yopish
+let boshY = null;
+$("hero").addEventListener("touchstart", e => { boshY = e.touches[0].clientY; }, { passive: true });
+$("hero").addEventListener("touchend", e => {
+  if (boshY !== null && e.changedTouches[0].clientY - boshY > 70) yop();
+  boshY = null;
+});
+
+async function yukla(lat, lon, tayyorNom, tz) {
+  if (sorov) sorov.abort();
+  sorov = new AbortController();
+  const signal = sorov.signal;
+  const id = Symbol();
+  joriy = { id, tz, offset: Math.round(lon / 15) * 3600, taxminiy: !tz, lat, lon };
+  ochiqVaqt();
+  const [havo, nom] = await Promise.allSettled([
+    obHavo(lat, lon, signal),
+    tayyorNom ? Promise.resolve(null) : joyNomi(lat, lon, signal),
+  ]);
+  if (!joriy || joriy.id !== id) return;          // foydalanuvchi boshqa joyni bosib bo'lgan
+  if (!tayyorNom) {
+    const n = nom.status === "fulfilled" ? nom.value : null;
+    $("sPlace").textContent = n ? n.nom : "🌊 Noma'lum joy";
+    $("sSub").textContent = n ? (n.sub || `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`) :
+      `Okean yoki aholi yashamaydigan hudud · ${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+  }
+  setTimeout(() => markazla(lat, lon), 60);       // karta to'lgach balandligi o'zgaradi
+  if (havo.status !== "fulfilled") {
+    $("sWx").textContent = "😔 Ob-havo ma'lumotini olib bo'lmadi";
+    ochiqVaqt();
+    return;
+  }
+  const d = havo.value, c = d.current;
+  joriy.tz = tz || d.timezone;
+  joriy.offset = d.utc_offset_seconds;
+  joriy.taxminiy = false;
+  joriy.kunduz = c.is_day === 1;
+  const vaqtlar = s => (s || []).map(x => { const [hh, mm] = x.slice(11, 16).split(":"); return +hh * 60 + +mm; });
+  joriy.rise = vaqtlar(d.daily && d.daily.sunrise);
+  joriy.set = vaqtlar(d.daily && d.daily.sunset);
+  joriy.riseStr = d.daily && d.daily.sunrise ? d.daily.sunrise.map(x => x.slice(11, 16)) : [];
+  joriy.setStr = d.daily && d.daily.sunset ? d.daily.sunset.map(x => x.slice(11, 16)) : [];
+  const [matn, emoji] = kod(c.weather_code, joriy.kunduz);
+  $("sWx").innerHTML = `<div class="ico">${emoji}</div><div><div class="tmp">${Math.round(c.temperature_2m)}°C</div>` +
+    `<div class="desc">${matn} · his qilinadi ${Math.round(c.apparent_temperature)}°C</div></div>`;
+  $("sGrid").innerHTML = [
+    ["💨 Shamol", `${Math.round(c.wind_speed_10m)} km/soat`],
+    ["💧 Namlik", `${c.relative_humidity_2m}%`],
+    ["🌅 Quyosh chiqishi", joriy.riseStr[0] || "—"],
+    ["🌇 Quyosh botishi", joriy.setStr[0] || "—"],
+  ].map(([k, v]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+  ochiqVaqt();
+}
+
+// Har soniyada: soat, sana, kun/tun va quyosh chizig'i
+function ochiqVaqt() {
+  if (!joriy) return;
+  const v = joyVaqti(joriy.tz, joriy.offset);
+  $("sClock").innerHTML = `${hm(v)}<span class="sec">:${pad(v.s)}</span>`;
+  $("sDate").textContent = `${HAFTA[v.wd] || ""}, ${v.d}-${OYLAR[v.mo - 1]} · ` +
+    (joriy.taxminiy ? "taxminiy vaqt" : farqMatni(joriy.offset));
+  const hozir = daqiqa(v);
+  const rise = joriy.rise && joriy.rise[0], set = joriy.set && joriy.set[0];
+  const bor = Number.isFinite(rise) && Number.isFinite(set) && set > rise;
+  const kunduz = bor ? (hozir >= rise && hozir < set) : (joriy.kunduz !== undefined ? joriy.kunduz : v.h >= 6 && v.h < 18);
+  $("hero").className = "hero " + (kunduz ? "day" : "night");
+  $("sBadge").textContent = kunduz ? "☀️ Kunduz" : "🌙 Tun";
+  if (!bor) { $("sSun").innerHTML = ""; return; }
+  let foiz, izoh;
+  if (kunduz) {
+    foiz = (hozir - rise) / (set - rise);
+    izoh = `Quyosh botishiga ${davomiylik(set - hozir)} qoldi`;
+  } else {
+    const ertangi = Number.isFinite(joriy.rise[1]) ? joriy.rise[1] : rise;
+    const tun = 1440 - set + ertangi;
+    const otdi = hozir >= set ? hozir - set : 1440 - set + hozir;
+    foiz = otdi / tun;
+    izoh = `Quyosh chiqishiga ${davomiylik(tun - otdi)} qoldi`;
+  }
+  foiz = Math.min(1, Math.max(0, foiz)) * 100;
+  $("sSun").innerHTML = `<div class="bar"><div class="fill ${kunduz ? "" : "night"}" style="width:${foiz}%"></div>` +
+    `<div class="knob" style="left:${foiz}%">${kunduz ? "☀️" : "🌙"}</div></div>` +
+    `<div class="ends"><span>${kunduz ? "🌅 " + joriy.riseStr[0] : "🌇 " + joriy.setStr[0]}</span>` +
+    `<span>${kunduz ? joriy.setStr[0] + " 🌇" : (joriy.riseStr[1] || joriy.riseStr[0]) + " 🌅"}</span></div>` +
+    `<div class="cap">${izoh}</div>`;
+}
+
+function shaharniOch(c) {
+  titra("medium");
+  if (nuqta) { map.removeLayer(nuqta); nuqta = null; }
+  kartaniOch(`${c.bayroq} ${c.nom}`, null, c.lat, c.lon);
+  $("sSub").textContent = c.davlat;
+  yukla(c.lat, c.lon, true, c.tz);
+}
+map.on("click", e => {
+  if (boshY !== null) return;
+  titra();
+  const ll = e.latlng.wrap();
+  if (nuqta) map.removeLayer(nuqta);
+  nuqta = L.marker(e.latlng, { icon: L.divIcon({ className: "", html: '<div class="tap"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }),
+    interactive: false }).addTo(map);
+  kartaniOch(null, null, ll.lat, ll.lng);
+  yukla(ll.lat, ll.lng, false, null);
+});
+
+setInterval(() => { ochiqVaqt(); }, 1000);
+setInterval(pinlarniYangila, 15000);
+setTimeout(() => $("hint").classList.add("hide"), 5000);
+</script>
+</body>
+</html>
